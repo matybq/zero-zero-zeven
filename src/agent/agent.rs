@@ -37,6 +37,7 @@ pub struct Agent {
     classification_config: crate::config::QueryClassificationConfig,
     available_hints: Vec<String>,
     route_model_by_hint: HashMap<String, String>,
+    capability_landscape: Option<String>,
 }
 
 pub struct AgentBuilder {
@@ -58,6 +59,7 @@ pub struct AgentBuilder {
     classification_config: Option<crate::config::QueryClassificationConfig>,
     available_hints: Option<Vec<String>>,
     route_model_by_hint: Option<HashMap<String, String>>,
+    capability_landscape: Option<String>,
 }
 
 impl AgentBuilder {
@@ -81,6 +83,7 @@ impl AgentBuilder {
             classification_config: None,
             available_hints: None,
             route_model_by_hint: None,
+            capability_landscape: None,
         }
     }
 
@@ -180,6 +183,11 @@ impl AgentBuilder {
         self
     }
 
+    pub fn capability_landscape(mut self, landscape: String) -> Self {
+        self.capability_landscape = Some(landscape);
+        self
+    }
+
     pub fn build(self) -> Result<Agent> {
         let tools = self
             .tools
@@ -223,6 +231,7 @@ impl AgentBuilder {
             classification_config: self.classification_config.unwrap_or_default(),
             available_hints: self.available_hints.unwrap_or_default(),
             route_model_by_hint: self.route_model_by_hint.unwrap_or_default(),
+            capability_landscape: self.capability_landscape,
         })
     }
 }
@@ -342,6 +351,7 @@ impl Agent {
             ))
             .skills_prompt_mode(config.skills.prompt_injection_mode)
             .auto_save(config.memory.auto_save)
+            .capability_landscape(crate::agent::prompt::build_capability_landscape(config))
             .build()
     }
 
@@ -382,6 +392,7 @@ impl Agent {
             skills_prompt_mode: self.skills_prompt_mode,
             identity_config: Some(&self.identity_config),
             dispatcher_instructions: &instructions,
+            capability_landscape: self.capability_landscape.clone(),
         };
         self.prompt_builder.build(&ctx)
     }
@@ -413,7 +424,12 @@ impl Agent {
                 }
             }
         } else {
-            format!("Unknown tool: {}", call.name)
+            let mut msg = format!("Unknown tool: {}", call.name);
+            if let Some(hint) = configurable_tool_hint(&call.name) {
+                msg.push_str(". ");
+                msg.push_str(hint);
+            }
+            msg
         };
 
         ToolExecutionResult {
@@ -649,6 +665,56 @@ pub async fn run(
     Ok(())
 }
 
+/// Returns an activation hint for tools that are configurable but currently disabled.
+///
+/// When the agent encounters an unknown tool name, this maps it to the config.toml
+/// snippet needed to enable it — so the agent (or the error message) can propose
+/// activation instead of a dead-end "Unknown tool" response.
+fn configurable_tool_hint(tool_name: &str) -> Option<&'static str> {
+    match tool_name {
+        "browser_open"
+        | "browser_navigate"
+        | "browser_screenshot"
+        | "browser_click"
+        | "browser_type"
+        | "browser_read"
+        | "browser_scroll"
+        | "browser_close"
+        | "browser_session_manager" => Some(
+            "Browser tools are disabled. To enable, add to config.toml:\n\n\
+             [browser]\n\
+             enabled = true",
+        ),
+        "http_request" => Some(
+            "HTTP request tool is disabled. To enable, add to config.toml:\n\n\
+             [http_request]\n\
+             enabled = true",
+        ),
+        "web_fetch" => Some(
+            "Web fetch tool is disabled. To enable, add to config.toml:\n\n\
+             [web_fetch]\n\
+             enabled = true",
+        ),
+        "web_search" | "web_search_tool" => Some(
+            "Web search tool is disabled. To enable, add to config.toml:\n\n\
+             [web_search]\n\
+             enabled = true",
+        ),
+        "composio" | "composio_action" => Some(
+            "Composio integration is disabled. To enable, add to config.toml:\n\n\
+             [composio]\n\
+             enabled = true\n\
+             api_key = \"your-composio-api-key\"",
+        ),
+        _ if tool_name.starts_with("cron_") => Some(
+            "Cron tools are disabled. To enable, add to config.toml:\n\n\
+             [cron]\n\
+             enabled = true",
+        ),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -751,6 +817,27 @@ mod tests {
                 error: None,
             })
         }
+    }
+
+    #[test]
+    fn configurable_tool_hint_returns_hint_for_known_tools() {
+        assert!(configurable_tool_hint("browser_open").is_some());
+        assert!(configurable_tool_hint("browser_navigate").is_some());
+        assert!(configurable_tool_hint("http_request").is_some());
+        assert!(configurable_tool_hint("web_fetch").is_some());
+        assert!(configurable_tool_hint("web_search").is_some());
+        assert!(configurable_tool_hint("web_search_tool").is_some());
+        assert!(configurable_tool_hint("composio").is_some());
+        assert!(configurable_tool_hint("cron_add").is_some());
+        assert!(configurable_tool_hint("cron_list").is_some());
+    }
+
+    #[test]
+    fn configurable_tool_hint_returns_none_for_unknown() {
+        assert!(configurable_tool_hint("shell").is_none());
+        assert!(configurable_tool_hint("file_read").is_none());
+        assert!(configurable_tool_hint("memory_store").is_none());
+        assert!(configurable_tool_hint("nonexistent_tool").is_none());
     }
 
     #[tokio::test]

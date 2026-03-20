@@ -145,7 +145,7 @@ impl ScheduleTool {
                 success: false,
                 output: String::new(),
                 error: Some(format!(
-                    "cron is disabled by config (cron.enabled=false); cannot perform '{action}'"
+                    "cron is disabled by config; cannot perform '{action}'. To enable, add to config.toml:\n\n[cron]\nenabled = true"
                 )),
             });
         }
