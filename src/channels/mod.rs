@@ -2433,6 +2433,7 @@ pub fn build_system_prompt(
         bootstrap_max_chars,
         false,
         crate::config::SkillsPromptInjectionMode::Full,
+        None,
     )
 }
 
@@ -2445,6 +2446,7 @@ pub fn build_system_prompt_with_mode(
     bootstrap_max_chars: Option<usize>,
     native_tools: bool,
     skills_prompt_mode: crate::config::SkillsPromptInjectionMode,
+    config: Option<&crate::config::Config>,
 ) -> String {
     use std::fmt::Write;
     let mut prompt = String::with_capacity(8192);
@@ -2506,6 +2508,15 @@ pub fn build_system_prompt_with_mode(
          - Prefer `trash` over `rm` (recoverable beats gone forever).\n\
          - When in doubt, ask before acting externally.\n\n",
     );
+
+    // ── 2b. Capability Landscape ─────────────────────────────────
+    if let Some(cfg) = config {
+        let landscape = crate::agent::prompt::build_capability_landscape(cfg);
+        if !landscape.is_empty() {
+            prompt.push_str(&landscape);
+            prompt.push('\n');
+        }
+    }
 
     // ── 3. Skills (full or compact, based on config) ─────────────
     if !skills.is_empty() {
@@ -3459,6 +3470,7 @@ pub async fn start_channels(config: Config) -> Result<()> {
         bootstrap_max_chars,
         native_tools,
         config.skills.prompt_injection_mode,
+        Some(&config),
     );
     if !native_tools {
         system_prompt.push_str(&build_tool_instructions(tools_registry.as_ref()));
@@ -5818,6 +5830,7 @@ BTC is currently around $65,000 based on latest tool output."#
             None,
             false,
             crate::config::SkillsPromptInjectionMode::Compact,
+            None,
         );
 
         assert!(prompt.contains("<available_skills>"), "missing skills XML");

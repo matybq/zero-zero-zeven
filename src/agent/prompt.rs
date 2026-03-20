@@ -1,4 +1,4 @@
-use crate::config::IdentityConfig;
+use crate::config::{Config, IdentityConfig};
 use crate::identity;
 use crate::skills::Skill;
 use crate::tools::Tool;
@@ -17,6 +17,9 @@ pub struct PromptContext<'a> {
     pub skills_prompt_mode: crate::config::SkillsPromptInjectionMode,
     pub identity_config: Option<&'a IdentityConfig>,
     pub dispatcher_instructions: &'a str,
+    /// Pre-built capability landscape string (from `build_capability_landscape`).
+    /// When `None`, the `CapabilityLandscapeSection` produces no output.
+    pub capability_landscape: Option<String>,
 }
 
 pub trait PromptSection: Send + Sync {
@@ -35,6 +38,7 @@ impl SystemPromptBuilder {
             sections: vec![
                 Box::new(IdentitySection),
                 Box::new(ToolsSection),
+                Box::new(CapabilityLandscapeSection),
                 Box::new(SafetySection),
                 Box::new(SkillsSection),
                 Box::new(WorkspaceSection),
@@ -70,6 +74,7 @@ pub struct SkillsSection;
 pub struct WorkspaceSection;
 pub struct RuntimeSection;
 pub struct DateTimeSection;
+pub struct CapabilityLandscapeSection;
 
 impl PromptSection for IdentitySection {
     fn name(&self) -> &str {
@@ -206,6 +211,123 @@ impl PromptSection for DateTimeSection {
     }
 }
 
+impl PromptSection for CapabilityLandscapeSection {
+    fn name(&self) -> &str {
+        "capability_landscape"
+    }
+
+    fn build(&self, ctx: &PromptContext<'_>) -> Result<String> {
+        match &ctx.capability_landscape {
+            Some(landscape) if !landscape.is_empty() => Ok(landscape.clone()),
+            _ => Ok(String::new()),
+        }
+    }
+}
+
+/// Builds a capability landscape section for the system prompt.
+///
+/// Inspects config flags and produces a structured markdown block listing:
+/// - Active capabilities (brief)
+/// - Configurable-but-disabled capabilities (with activation TOML snippets)
+/// - Not-available capabilities (compile-time gated)
+pub fn build_capability_landscape(config: &Config) -> String {
+    let mut active = Vec::new();
+    let mut disabled = Vec::new();
+
+    // Browser
+    if config.browser.enabled {
+        active.push("browser (web automation)");
+    } else {
+        disabled.push((
+            "browser",
+            "Web browser automation",
+            "[browser]\nenabled = true",
+        ));
+    }
+
+    // HTTP request
+    if config.http_request.enabled {
+        active.push("http_request (API calls)");
+    } else {
+        disabled.push((
+            "http_request",
+            "Direct HTTP/API requests",
+            "[http_request]\nenabled = true",
+        ));
+    }
+
+    // Web fetch
+    if config.web_fetch.enabled {
+        active.push("web_fetch (page content)");
+    } else {
+        disabled.push((
+            "web_fetch",
+            "Fetch web page content",
+            "[web_fetch]\nenabled = true",
+        ));
+    }
+
+    // Web search
+    if config.web_search.enabled {
+        active.push("web_search");
+    } else {
+        disabled.push(("web_search", "Web search", "[web_search]\nenabled = true"));
+    }
+
+    // Cron
+    if config.cron.enabled {
+        active.push("cron (scheduled tasks)");
+    } else {
+        disabled.push((
+            "cron",
+            "Scheduled/recurring tasks and reminders",
+            "[cron]\nenabled = true",
+        ));
+    }
+
+    // Composio
+    if config.composio.enabled {
+        active.push("composio (OAuth integrations)");
+    } else {
+        disabled.push((
+            "composio",
+            "1000+ OAuth tool integrations",
+            "[composio]\nenabled = true\napi_key = \"your-composio-api-key\"",
+        ));
+    }
+
+    // If everything is active and nothing is disabled, skip the section
+    if disabled.is_empty() {
+        return String::new();
+    }
+
+    let mut out = String::from("## Capability Landscape\n\n");
+
+    if !active.is_empty() {
+        out.push_str("**Active:** ");
+        out.push_str(&active.join(", "));
+        out.push_str("\n\n");
+    }
+
+    if !disabled.is_empty() {
+        out.push_str("**Configurable (currently disabled):**\n\n");
+        for (name, desc, toml) in &disabled {
+            let _ = writeln!(
+                out,
+                "- **{name}** — {desc}. To enable, add to `config.toml`:"
+            );
+            let _ = writeln!(out, "  ```toml\n  {}\n  ```", toml.replace('\n', "\n  "));
+        }
+        out.push_str(
+            "\nWhen a user requests something that needs a disabled capability, \
+             propose enabling it with the exact config snippet above instead of \
+             saying it cannot be done.\n",
+        );
+    }
+
+    out
+}
+
 fn inject_workspace_file(prompt: &mut String, workspace_dir: &Path, filename: &str) {
     let path = workspace_dir.join(filename);
     match std::fs::read_to_string(&path) {
@@ -300,6 +422,7 @@ mod tests {
             skills_prompt_mode: crate::config::SkillsPromptInjectionMode::Full,
             identity_config: Some(&identity_config),
             dispatcher_instructions: "",
+            capability_landscape: None,
         };
 
         let section = IdentitySection;
@@ -328,6 +451,7 @@ mod tests {
             skills_prompt_mode: crate::config::SkillsPromptInjectionMode::Full,
             identity_config: None,
             dispatcher_instructions: "instr",
+            capability_landscape: None,
         };
         let prompt = SystemPromptBuilder::with_defaults().build(&ctx).unwrap();
         assert!(prompt.contains("## Tools"));
@@ -363,6 +487,7 @@ mod tests {
             skills_prompt_mode: crate::config::SkillsPromptInjectionMode::Full,
             identity_config: None,
             dispatcher_instructions: "",
+            capability_landscape: None,
         };
 
         let output = SkillsSection.build(&ctx).unwrap();
@@ -401,6 +526,7 @@ mod tests {
             skills_prompt_mode: crate::config::SkillsPromptInjectionMode::Compact,
             identity_config: None,
             dispatcher_instructions: "",
+            capability_landscape: None,
         };
 
         let output = SkillsSection.build(&ctx).unwrap();
@@ -422,6 +548,7 @@ mod tests {
             skills_prompt_mode: crate::config::SkillsPromptInjectionMode::Full,
             identity_config: None,
             dispatcher_instructions: "instr",
+            capability_landscape: None,
         };
 
         let rendered = DateTimeSection.build(&ctx).unwrap();
@@ -460,6 +587,7 @@ mod tests {
             skills_prompt_mode: crate::config::SkillsPromptInjectionMode::Full,
             identity_config: None,
             dispatcher_instructions: "",
+            capability_landscape: None,
         };
 
         let prompt = SystemPromptBuilder::with_defaults().build(&ctx).unwrap();
@@ -475,5 +603,92 @@ mod tests {
         assert!(prompt.contains(
             "<instruction>Use &lt;tool_call&gt; and &amp; keep output &quot;safe&quot;</instruction>"
         ));
+    }
+
+    #[test]
+    fn capability_landscape_all_disabled() {
+        let config = Config::default();
+        let landscape = build_capability_landscape(&config);
+        assert!(
+            landscape.contains("## Capability Landscape"),
+            "should have landscape header"
+        );
+        assert!(
+            landscape.contains("Configurable (currently disabled)"),
+            "should list disabled capabilities"
+        );
+        assert!(
+            landscape.contains("[browser]"),
+            "should show browser activation"
+        );
+        assert!(
+            landscape.contains("[http_request]"),
+            "should show http_request activation"
+        );
+    }
+
+    #[test]
+    fn capability_landscape_all_enabled() {
+        let mut config = Config::default();
+        config.browser.enabled = true;
+        config.http_request.enabled = true;
+        config.web_fetch.enabled = true;
+        config.web_search.enabled = true;
+        config.cron.enabled = true;
+        config.composio.enabled = true;
+        let landscape = build_capability_landscape(&config);
+        assert!(
+            landscape.is_empty(),
+            "should be empty when all capabilities are active"
+        );
+    }
+
+    #[test]
+    fn capability_landscape_mixed() {
+        let mut config = Config::default();
+        config.web_fetch.enabled = true;
+        config.web_search.enabled = true;
+        config.cron.enabled = true;
+        let landscape = build_capability_landscape(&config);
+        assert!(landscape.contains("**Active:**"));
+        assert!(landscape.contains("web_fetch"));
+        assert!(landscape.contains("cron"));
+        assert!(landscape.contains("[browser]"));
+        assert!(landscape.contains("[http_request]"));
+        assert!(!landscape.contains("web_fetch tool is disabled"));
+    }
+
+    #[test]
+    fn capability_landscape_section_none_produces_empty() {
+        let tools: Vec<Box<dyn Tool>> = vec![];
+        let ctx = PromptContext {
+            workspace_dir: Path::new("/tmp"),
+            model_name: "test-model",
+            tools: &tools,
+            skills: &[],
+            skills_prompt_mode: crate::config::SkillsPromptInjectionMode::Full,
+            identity_config: None,
+            dispatcher_instructions: "",
+            capability_landscape: None,
+        };
+        let output = CapabilityLandscapeSection.build(&ctx).unwrap();
+        assert!(output.is_empty());
+    }
+
+    #[test]
+    fn capability_landscape_section_with_content() {
+        let tools: Vec<Box<dyn Tool>> = vec![];
+        let ctx = PromptContext {
+            workspace_dir: Path::new("/tmp"),
+            model_name: "test-model",
+            tools: &tools,
+            skills: &[],
+            skills_prompt_mode: crate::config::SkillsPromptInjectionMode::Full,
+            identity_config: None,
+            dispatcher_instructions: "",
+            capability_landscape: Some("## Capability Landscape\n\ntest content".into()),
+        };
+        let output = CapabilityLandscapeSection.build(&ctx).unwrap();
+        assert!(output.contains("test content"));
     }
 }

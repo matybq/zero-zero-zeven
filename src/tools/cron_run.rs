@@ -48,7 +48,7 @@ impl Tool for CronRunTool {
             return Ok(ToolResult {
                 success: false,
                 output: String::new(),
-                error: Some("cron is disabled by config (cron.enabled=false)".to_string()),
+                error: Some("cron is disabled by config. To enable, add to config.toml:\n\n[cron]\nenabled = true".to_string()),
             });
         }
 
